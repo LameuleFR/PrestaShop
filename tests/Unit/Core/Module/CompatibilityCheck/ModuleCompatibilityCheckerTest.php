@@ -12,6 +12,8 @@ use PrestaShop\PrestaShop\Core\Module\CompatibilityCheck\ModuleCheckWorkspace;
 use PrestaShop\PrestaShop\Core\Module\CompatibilityCheck\ModuleCompatibilityChecker;
 use PrestaShop\PrestaShop\Core\Module\CompatibilityCheck\ModuleCompatibilityReport;
 use PrestaShop\PrestaShop\Core\Module\Exception\ModuleErrorException;
+use PrestaShop\PrestaShop\Core\Module\SourceHandler\ModuleZip;
+use ZipArchive;
 
 class ModuleCompatibilityCheckerTest extends ModuleCheckTestCase
 {
@@ -284,6 +286,56 @@ class ModuleCompatibilityCheckerTest extends ModuleCheckTestCase
 
         $this->assertSame(ModuleCompatibilityReport::STATUS_NOT_RUN, $report->getStatus('ps_foo'));
         $this->assertSame('The check did not finish within its time limit (1 s).', $report->getReason('ps_foo'));
+    }
+
+    public function testModuleOfAnArchiveIsCheckedWithoutChangingTheModulesDirectory(): void
+    {
+        $this->answer('passed');
+        $zipPath = $this->createZip(['ps_new/ps_new.php' => "<?php\n// v2\n"]);
+
+        $report = $this->createChecker()->check(['ps_foo'], new ModuleZip($zipPath, 'ps_new', false));
+
+        $this->assertSame(['ps_foo', 'ps_new'], $report->getModuleNames());
+        if ($report->getStatus('ps_new') === ModuleCompatibilityReport::STATUS_NOT_RUN && str_contains((string) $report->getReason('ps_new'), 'symbolic links')) {
+            $this->markTestSkipped('PHP cannot create a link here.');
+        }
+        $this->assertSame(['ps_foo,ps_new'], $this->getRunModules());
+        $this->assertSame(ModuleCompatibilityReport::STATUS_PASSED, $report->getStatus('ps_new'));
+        $this->assertDirectoryDoesNotExist($this->modulesDir . 'ps_new');
+        $this->assertDirectoryDoesNotExist($this->projectDir . '/var/module-check', 'the extracted files are removed');
+    }
+
+    public function testArchiveThatCannotBeExtractedIsNamedWithTheReason(): void
+    {
+        $path = $this->projectDir . '/encrypted.zip';
+        $zip = new ZipArchive();
+        $zip->open($path, ZipArchive::CREATE);
+        $zip->addFromString('ps_new/ps_new.php', '<?php');
+        // libzip may be built without encryption
+        if (!$zip->setEncryptionName('ps_new/ps_new.php', ZipArchive::EM_AES_256, 'secret')) {
+            $this->markTestSkipped('This PHP cannot write an encrypted archive.');
+        }
+        $zip->close();
+
+        try {
+            $this->createChecker()->check([], new ModuleZip($path, 'ps_new', false));
+            $this->fail('An archive that cannot be extracted is refused');
+        } catch (ModuleErrorException $e) {
+            $this->assertStringStartsWith('The module of the zip archive ' . $path . ' cannot be extracted (', $e->getMessage());
+            $this->assertStringNotContainsString('var/module-check', $e->getMessage());
+        }
+        $this->assertSame([], $this->getRuns());
+        $this->assertDirectoryDoesNotExist($this->projectDir . '/var/module-check');
+    }
+
+    public function testArchiveVersionReplacesTheNamedModule(): void
+    {
+        $this->answer('passed');
+        $zipPath = $this->createZip(['PS_Foo/PS_Foo.php' => "<?php\n// v2\n"]);
+
+        $report = $this->createChecker()->check(['ps_foo', 'ps_bar'], new ModuleZip($zipPath, 'PS_Foo', false));
+
+        $this->assertSame(['ps_bar', 'PS_Foo'], $report->getModuleNames());
     }
 
     /**

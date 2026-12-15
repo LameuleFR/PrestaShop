@@ -11,6 +11,9 @@ namespace PrestaShop\PrestaShop\Core\Module\CompatibilityCheck;
 use FilesystemIterator;
 use PrestaShop\PrestaShop\Core\Module\Exception\ModuleCheckUnavailableException;
 use PrestaShop\PrestaShop\Core\Module\Exception\ModuleErrorException;
+use PrestaShop\PrestaShop\Core\Module\SourceHandler\ModuleZip;
+use PrestaShop\PrestaShop\Core\Module\SourceHandler\ZipSourceHandler;
+use PrestaShop\PrestaShop\Core\Security\Exception\ZipExtractionException;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use Symfony\Component\Filesystem\Filesystem;
@@ -56,6 +59,9 @@ final class ModuleCompatibilityChecker
 
     private ModuleCheckOutcome|string|null $shopAlone = null;
 
+    /** @var array<string, string> Extracted files of the archive, by module name */
+    private array $stagedModules = [];
+
     /** @var array<string, string> Copies of modules of the modules directory, by module name */
     private array $copiedModules = [];
 
@@ -75,13 +81,18 @@ final class ModuleCompatibilityChecker
 
     /**
      * @param string[] $moduleNames Modules of the modules directory, installed or not
+     * @param ModuleZip|null $zip A module to check from its archive, a new one or a new version of one of the modules
+     *                            directory: the version of the archive is the one checked
      *
-     * @return ModuleCompatibilityReport One result per module, in the given order
+     * @return ModuleCompatibilityReport One result per module, in the given order, then the one of the archive
      *
-     * @throws ModuleErrorException When a module does not exist
+     * @throws ModuleErrorException When a module does not exist or the archive cannot be extracted
      */
-    public function check(array $moduleNames): ModuleCompatibilityReport
+    public function check(array $moduleNames, ?ModuleZip $zip = null): ModuleCompatibilityReport
     {
+        if ($zip !== null) {
+            $moduleNames = array_filter($moduleNames, static fn (string $moduleName): bool => strcasecmp($moduleName, $zip->moduleName) !== 0);
+        }
         $moduleNames = array_values(array_unique($moduleNames));
         foreach ($moduleNames as $moduleName) {
             if (!ModuleCheckContext::isModuleName($moduleName) || !is_file($this->modulesDir . '/' . $moduleName . '/' . $moduleName . '.php')) {
@@ -90,12 +101,18 @@ final class ModuleCompatibilityChecker
         }
 
         $this->shopAlone = null;
+        $this->stagedModules = [];
         $this->copiedModules = [];
         $stagingDir = null;
         try {
-            $modulesToCopy = $this->findModulesToCopy($moduleNames);
-            if ($modulesToCopy !== []) {
+            $modulesToCopy = $this->findModulesToCopy($moduleNames, $zip?->moduleName);
+            if ($zip !== null || $modulesToCopy !== []) {
                 $stagingDir = $this->workspace->createDirectory();
+            }
+            if ($zip !== null) {
+                $moduleNames[] = $zip->moduleName;
+                $this->extract($zip, $stagingDir . '/staged');
+                $this->stagedModules = [$zip->moduleName => $stagingDir . '/staged/' . $zip->moduleName];
             }
             foreach ($modulesToCopy as $moduleName) {
                 $this->copiedModules[$moduleName] = $stagingDir . '/copies/' . $moduleName;
@@ -139,12 +156,12 @@ final class ModuleCompatibilityChecker
      *
      * @return string[]
      */
-    private function findModulesToCopy(array $checkedModules): array
+    private function findModulesToCopy(array $checkedModules, ?string $excludedModule): array
     {
         $moduleNames = [];
         foreach (array_unique(array_merge($checkedModules, $this->enabledModules)) as $moduleName) {
             $entityDir = $this->modulesDir . '/' . $moduleName . '/src/Entity';
-            if (!ModuleCheckContext::isModuleName($moduleName) || !is_dir($entityDir)) {
+            if (!ModuleCheckContext::isModuleName($moduleName) || ($excludedModule !== null && strcasecmp($moduleName, $excludedModule) === 0) || !is_dir($entityDir)) {
                 continue;
             }
             foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($entityDir, FilesystemIterator::SKIP_DOTS)) as $file) {
@@ -157,6 +174,29 @@ final class ModuleCompatibilityChecker
         }
 
         return $moduleNames;
+    }
+
+    /**
+     * @throws ModuleErrorException
+     */
+    private function extract(ModuleZip $zip, string $directory): void
+    {
+        try {
+            // The handler the module manager uses, extracting into the staging directory instead of the modules one
+            (new ZipSourceHandler($directory, $this->translator))->handle($zip->path);
+        } catch (ModuleErrorException $e) {
+            $previous = $e->getPrevious();
+            // Its message names the extraction directory, not the archive, and no reason
+            if (!$previous instanceof ZipExtractionException || $previous->isInvalidArchive()) {
+                throw $e;
+            }
+
+            throw new ModuleErrorException($this->translator->trans(
+                'The module of the zip archive %path% cannot be extracted (%error%). The archive may be damaged or protected by a password.',
+                ['%path%' => $zip->path, '%error%' => $previous->getMessage()],
+                self::DOMAIN
+            ), 0, $e);
+        }
     }
 
     /**
@@ -283,7 +323,7 @@ final class ModuleCompatibilityChecker
             return [$file, $line];
         }
 
-        $directory = $this->modulesDir . '/' . $moduleName;
+        $directory = $this->stagedModules[$moduleName] ?? $this->modulesDir . '/' . $moduleName;
         if (preg_match('/service "([^"]+)"/i', $reason, $matches)) {
             $serviceFiles = array_merge(glob($directory . '/config/*.yml') ?: [], glob($directory . '/config/*/*.yml') ?: []);
             foreach ($serviceFiles as $serviceFile) {
@@ -331,7 +371,7 @@ final class ModuleCompatibilityChecker
         try {
             $context = $this->workspace->create(
                 $moduleNames,
-                $this->copiedModules,
+                array_intersect_key($this->stagedModules, array_flip($moduleNames)) + $this->copiedModules,
                 $this->modulesDir
             );
         } catch (ModuleCheckUnavailableException $e) {

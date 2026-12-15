@@ -22,6 +22,7 @@ use PrestaShop\PrestaShop\Core\Domain\Module\Exception\ModuleNotFoundException;
 use PrestaShop\PrestaShop\Core\Domain\Module\Query\GetModuleInfos;
 use PrestaShop\PrestaShop\Core\Domain\Module\QueryResult\ModuleInfos;
 use PrestaShop\PrestaShop\Core\Module\ModuleManager;
+use PrestaShop\PrestaShop\Core\Module\SourceHandler\ModuleZipProvider;
 use PrestaShop\PrestaShop\Core\Module\SourceHandler\ZipSourceHandler;
 use PrestaShopBundle\Command\ModuleCommand;
 use Symfony\Component\Console\Application;
@@ -300,8 +301,7 @@ class ModuleCommandTest extends TestCase
             $this->createMock(ContextBuilderPreparer::class),
             $configuration,
             $this->queryBus,
-            new ZipSourceHandler($this->workDir . '/modules', $translator),
-            $httpClient ?? new MockHttpClient(),
+            new ModuleZipProvider(new ZipSourceHandler($this->workDir . '/modules', $translator), $httpClient ?? new MockHttpClient(), $translator),
             $this->hookManager,
         );
         // The command relies on the "formatter" helper provided by the default helper set.

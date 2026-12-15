@@ -11,12 +11,14 @@ namespace Tests\Integration\Core\Module\CompatibilityCheck;
 use PrestaShop\PrestaShop\Core\Module\CompatibilityCheck\ModuleCheckWorkspace;
 use PrestaShop\PrestaShop\Core\Module\CompatibilityCheck\ModuleCompatibilityChecker;
 use PrestaShop\PrestaShop\Core\Module\CompatibilityCheck\ModuleCompatibilityReport;
+use PrestaShop\PrestaShop\Core\Module\SourceHandler\ModuleZip;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Finder\Finder;
+use ZipArchive;
 
 /**
  * The real check process, on the test shop: each case is a module breaking the shop in its own way. The modules are
@@ -263,6 +265,77 @@ class ModuleCompatibilityCheckerTest extends KernelTestCase
             'file' => 'tests/Resources/modules/modulecheck_twig/views/templates/admin/broken.html.twig',
             'line' => 2,
         ]]], json_decode($tester->getDisplay(), true));
+    }
+
+    /**
+     * @dataProvider provideNewVersions
+     */
+    public function testNewVersionOfAnInstalledModuleIsCheckedInsteadOfTheInstalledOne(array $files, ?string $reason, ?string $file): void
+    {
+        $zipPath = $this->createZip('ps_banner', $files, _PS_MODULE_DIR_ . 'ps_banner');
+
+        $report = $this->getChecker()->check(['ps_banner'], new ModuleZip($zipPath, 'ps_banner', false));
+
+        $this->assertSame(['ps_banner'], $report->getModuleNames());
+        if ($reason === null) {
+            $this->assertSame(ModuleCompatibilityReport::STATUS_PASSED, $report->getStatus('ps_banner'), $this->describe($report));
+        } else {
+            $this->assertFailure($report, 'ps_banner', $reason, $file, 3);
+        }
+        $this->assertFileDoesNotExist(_PS_MODULE_DIR_ . 'ps_banner/views/templates/hook/new.tpl', 'the installed version does not change');
+    }
+
+    public static function provideNewVersions(): iterable
+    {
+        yield 'compatible' => [['views/templates/hook/new.tpl' => "<p>\n{if \$a}\n  {\$a|escape:'html'}\n{/if}\n</p>\n"], null, null];
+        yield 'broken' => [['views/templates/hook/new.tpl' => "<p>\n{if \$a}\n  {\$a|no_such_modifier}\n{/if}\n</p>\n"], "unknown modifier 'no_such_modifier'", 'views/templates/hook/new.tpl'];
+    }
+
+    public function testCommandChecksAModuleArchive(): void
+    {
+        $zipPath = $this->createZip('modulecheck_zip', [
+            'modulecheck_zip.php' => "<?php\nclass Modulecheck_zip extends Module\n{\n    public function __construct()\n    {\n        \$this->name = 'modulecheck_zip';\n        parent::__construct();\n        Tools::methodRemovedFromTheCore();\n    }\n}\n",
+        ]);
+        $tester = new CommandTester((new Application(self::$kernel))->find('prestashop:module:check'));
+
+        $exitCode = $tester->execute(['modules' => ['ps_banner'], '--from-zip' => $zipPath, '--format' => 'json']);
+
+        $this->assertSame(Command::FAILURE, $exitCode, $tester->getDisplay());
+        $this->assertSame(['modules' => [
+            ['module' => 'ps_banner', 'status' => 'passed', 'reason' => null, 'file' => null, 'line' => null],
+            [
+                'module' => 'modulecheck_zip',
+                'status' => 'failed',
+                'reason' => 'Call to undefined method Tools::methodRemovedFromTheCore()',
+                'file' => 'tests/Resources/modules/modulecheck_zip/modulecheck_zip.php',
+                'line' => 8,
+            ],
+        ]], json_decode($tester->getDisplay(), true));
+        $this->assertDirectoryDoesNotExist(_PS_MODULE_DIR_ . 'modulecheck_zip', 'nothing is installed');
+        $this->assertSame([], glob(_PS_ROOT_DIR_ . '/var/module-check/*') ?: [], 'the extracted files are removed');
+    }
+
+    /**
+     * @param array<string, string> $files Content, by path in the module
+     * @param string|null $baseDirectory Directory whose files the archive holds, before the given ones
+     */
+    private function createZip(string $moduleName, array $files, ?string $baseDirectory = null): string
+    {
+        $path = sys_get_temp_dir() . '/' . $moduleName . '_' . bin2hex(random_bytes(4)) . '.zip';
+        $this->paths[] = $path;
+        $zip = new ZipArchive();
+        $zip->open($path, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+        if ($baseDirectory !== null) {
+            foreach ((new Finder())->files()->in($baseDirectory) as $file) {
+                $zip->addFile($file->getPathname(), $moduleName . '/' . str_replace('\\', '/', $file->getRelativePathname()));
+            }
+        }
+        foreach ($files as $file => $content) {
+            $zip->addFromString($moduleName . '/' . $file, $content);
+        }
+        $zip->close();
+
+        return $path;
     }
 
     private function assertFailure(ModuleCompatibilityReport $report, string $moduleName, string $reason, string $file, ?int $line): void

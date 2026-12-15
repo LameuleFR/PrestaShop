@@ -11,12 +11,14 @@ namespace PrestaShopBundle\Command;
 use PrestaShop\PrestaShop\Core\Module\CompatibilityCheck\ModuleCompatibilityChecker;
 use PrestaShop\PrestaShop\Core\Module\CompatibilityCheck\ModuleCompatibilityReport;
 use PrestaShop\PrestaShop\Core\Module\Exception\ModuleErrorException;
+use PrestaShop\PrestaShop\Core\Module\SourceHandler\ModuleZipProvider;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
+use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Symfony\Contracts\Translation\TranslatorInterface;
@@ -39,6 +41,7 @@ final class ModuleCheckCommand extends Command
 
     public function __construct(
         private readonly ModuleCompatibilityChecker $checker,
+        private readonly ModuleZipProvider $moduleZipProvider,
         private readonly TranslatorInterface $translator,
     ) {
         parent::__construct();
@@ -48,9 +51,17 @@ final class ModuleCheckCommand extends Command
     {
         $this
             ->addArgument('modules', InputArgument::IS_ARRAY, 'Modules of the modules directory to check, installed or not')
+            ->addOption(
+                'from-zip',
+                null,
+                InputOption::VALUE_REQUIRED,
+                'Zip archive (local path or http(s) URL) of a module to check too, a new module or a new version of one of the modules directory'
+            )
             ->addOption('format', null, InputOption::VALUE_REQUIRED, sprintf('Output format (%s)', implode(', ', self::FORMATS)), 'text')
             ->setHelp(<<<'HELP'
 The check runs in another PHP process, with the enabled modules plus the checked ones and a temporary cache. It builds the admin container, the front legacy container and the router, then for each module: loads its main file and creates its instance (its constructor runs), declares its overrides against the core classes, loads its front and legacy admin controllers, and compiles its Smarty and Twig templates and their copies in the theme, without rendering them.
+
+With --from-zip, the module of the archive is extracted under var/module-check and checked in place of the one of the modules directory, if any: the modules directory does not change.
 
 Nothing is installed, but the PHP code of the modules runs against the live database. A checked or enabled module whose src/Entity directory holds index.php files, which the shop removes from enabled modules, is loaded from a copy.
 
@@ -78,11 +89,23 @@ HELP);
         }
 
         $moduleNames = (array) $input->getArgument('modules');
+        $zipSource = $input->getOption('from-zip');
+        $zip = null;
         try {
-            if ($moduleNames === []) {
-                throw new ModuleErrorException($this->translator->trans('Give at least one module to check.', [], 'Admin.Modules.Notification'));
+            if ($moduleNames === [] && $zipSource === null) {
+                throw new ModuleErrorException($this->translator->trans('Give at least one module to check or the --from-zip option.', [], 'Admin.Modules.Notification'));
             }
-            $report = $this->checker->check($moduleNames);
+            $zip = $zipSource === null ? null : $this->moduleZipProvider->provide((string) $zipSource);
+            $ignoredModules = $zip === null ? [] : $this->moduleZipProvider->getIgnoredModules($zip);
+            if ($ignoredModules !== []) {
+                // Not on the standard output, which may be JSON
+                ($output instanceof ConsoleOutputInterface ? $output->getErrorOutput() : $output)->writeln('<comment>' . OutputFormatter::escape($this->translator->trans(
+                    'Only the module %module% of the archive is checked, as it would be the only one installed. Ignored: %ignored%.',
+                    ['%module%' => $zip->moduleName, '%ignored%' => implode(', ', $ignoredModules)],
+                    'Admin.Modules.Notification'
+                )) . '</comment>');
+            }
+            $report = $this->checker->check($moduleNames, $zip);
         } catch (ModuleErrorException $e) {
             if ($format === 'json') {
                 $output->writeln($this->toJson(['error' => $e->getMessage()]));
@@ -91,6 +114,10 @@ HELP);
             }
 
             return self::INVALID;
+        } finally {
+            if ($zip !== null) {
+                $this->moduleZipProvider->release($zip);
+            }
         }
 
         if ($format === 'json') {

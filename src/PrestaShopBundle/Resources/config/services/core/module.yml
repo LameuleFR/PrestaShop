@@ -49,6 +49,9 @@ services:
       $translator: '@translator'
       $enabledModules: '%prestashop.active_modules%'
 
+  PrestaShop\PrestaShop\Core\Module\SourceHandler\ModuleZipProvider:
+    autowire: true
+
   PrestaShop\PrestaShop\Core\Module\SourceHandler\ZipSourceHandler:
     autowire: true
     arguments:

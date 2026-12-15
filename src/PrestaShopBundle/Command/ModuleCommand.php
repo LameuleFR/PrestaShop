@@ -19,7 +19,8 @@ use PrestaShop\PrestaShop\Core\Domain\Module\Query\GetModuleInfos;
 use PrestaShop\PrestaShop\Core\Domain\Module\QueryResult\ModuleInfos;
 use PrestaShop\PrestaShop\Core\Module\Exception\ModuleErrorException;
 use PrestaShop\PrestaShop\Core\Module\ModuleManager;
-use PrestaShop\PrestaShop\Core\Module\SourceHandler\ZipSourceHandler;
+use PrestaShop\PrestaShop\Core\Module\SourceHandler\ModuleZip;
+use PrestaShop\PrestaShop\Core\Module\SourceHandler\ModuleZipProvider;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Helper\FormatterHelper;
 use Symfony\Component\Console\Helper\Table;
@@ -27,9 +28,6 @@ use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
-use Symfony\Component\Filesystem\Filesystem;
-use Symfony\Contracts\HttpClient\Exception\ExceptionInterface as HttpClientExceptionInterface;
-use Symfony\Contracts\HttpClient\HttpClientInterface;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
 class ModuleCommand extends Command
@@ -75,8 +73,7 @@ class ModuleCommand extends Command
         protected readonly ContextBuilderPreparer $contextBuilderPreparer,
         protected readonly Configuration $configuration,
         protected readonly CommandBusInterface $queryBus,
-        protected readonly ZipSourceHandler $zipSourceHandler,
-        protected readonly HttpClientInterface $httpClient,
+        protected readonly ModuleZipProvider $moduleZipProvider,
         protected readonly HookManager $hookManager,
     ) {
         parent::__construct();
@@ -152,9 +149,8 @@ class ModuleCommand extends Command
             return 1;
         }
 
-        $isRemoteZip = $zipSource !== null && preg_match('#^https?://#i', $zipSource) === 1;
         try {
-            $zipPath = $zipSource === null ? null : $this->prepareZip($zipSource, $moduleName, $isRemoteZip);
+            $zip = $zipSource === null ? null : $this->prepareZip($zipSource, $moduleName);
         } catch (ModuleErrorException $e) {
             $this->displayMessage($e->getMessage(), 'error');
 
@@ -171,8 +167,8 @@ class ModuleCommand extends Command
                 $this->executeConfigureModuleAction($moduleName, $file);
             } elseif ($action === 'status') {
                 return $this->executeStatusModuleAction($moduleName, (bool) $input->getOption('json'));
-            } elseif ($zipPath !== null) {
-                return $this->executeGenericModuleAction($action, $moduleName, $zipPath) ? 0 : 1;
+            } elseif ($zip !== null) {
+                return $this->executeGenericModuleAction($action, $moduleName, $zip->path) ? 0 : 1;
             } else {
                 $this->executeGenericModuleAction($action, $moduleName);
             }
@@ -180,8 +176,8 @@ class ModuleCommand extends Command
             if ($skipOverrides) {
                 $this->configuration->setTemporary('PS_DISABLE_MODULE_OVERRIDES', $disableModuleOriginaleValue);
             }
-            if ($isRemoteZip && $zipPath !== null) {
-                (new Filesystem())->remove($zipPath);
+            if ($zip !== null) {
+                $this->moduleZipProvider->release($zip);
             }
         }
 
@@ -189,33 +185,21 @@ class ModuleCommand extends Command
     }
 
     /**
-     * Returns the local path of a zip archive containing the module, the only source the action may use.
+     * Returns the zip archive containing the module, the only source the action may use.
      *
      * @throws ModuleErrorException
      */
-    private function prepareZip(string $zipSource, string $moduleName, bool $isRemote): string
+    private function prepareZip(string $zipSource, string $moduleName): ModuleZip
     {
-        $zipPath = $isRemote ? $this->downloadZip($zipSource) : $this->getLocalZipPath($zipSource);
+        $zip = $this->moduleZipProvider->provide($zipSource);
+        if ($zip->moduleName !== $moduleName) {
+            $this->moduleZipProvider->release($zip);
 
-        try {
-            if (!$this->zipSourceHandler->canHandle($zipPath)) {
-                throw new ModuleErrorException($this->translator->trans('This file does not seem to be a valid module zip', [], 'Admin.Modules.Notification'));
-            }
-
-            $zipModuleName = $this->zipSourceHandler->getModuleName($zipPath);
-            if ($zipModuleName !== $moduleName) {
-                throw new ModuleErrorException($this->translator->trans(
-                    'The zip archive contains the module %zip_module%, not %module%.',
-                    ['%zip_module%' => $zipModuleName, '%module%' => $moduleName],
-                    'Admin.Modules.Notification'
-                ));
-            }
-        } catch (ModuleErrorException $e) {
-            if ($isRemote) {
-                (new Filesystem())->remove($zipPath);
-            }
-
-            throw $e;
+            throw new ModuleErrorException($this->translator->trans(
+                'The zip archive contains the module %zip_module%, not %module%.',
+                ['%zip_module%' => $zip->moduleName, '%module%' => $moduleName],
+                'Admin.Modules.Notification'
+            ));
         }
 
         foreach (self::MODULE_SOURCE_HOOKS as $hookName) {
@@ -224,47 +208,7 @@ class ModuleCommand extends Command
             }
         }
 
-        return $zipPath;
-    }
-
-    /**
-     * @throws ModuleErrorException
-     */
-    private function getLocalZipPath(string $zipSource): string
-    {
-        // A stream wrapper (phar://, ftp://...) is not a file on disk
-        if (str_contains($zipSource, '://') || !is_file($zipSource) || !is_readable($zipSource)) {
-            throw new ModuleErrorException($this->translator->trans(
-                'Cannot read the zip archive %path%.',
-                ['%path%' => $zipSource],
-                'Admin.Modules.Notification'
-            ));
-        }
-
-        return $zipSource;
-    }
-
-    /**
-     * @throws ModuleErrorException
-     */
-    private function downloadZip(string $url): string
-    {
-        $filesystem = new Filesystem();
-        $zipPath = $filesystem->tempnam(sys_get_temp_dir(), 'ps_module_', '.zip');
-
-        try {
-            $filesystem->dumpFile($zipPath, $this->httpClient->request('GET', $url)->getContent());
-        } catch (HttpClientExceptionInterface $e) {
-            $filesystem->remove($zipPath);
-
-            throw new ModuleErrorException($this->translator->trans(
-                'Cannot download the zip archive %url%. %error%',
-                ['%url%' => $url, '%error%' => $e->getMessage()],
-                'Admin.Modules.Notification'
-            ), 0, $e);
-        }
-
-        return $zipPath;
+        return $zip;
     }
 
     protected function executeConfigureModuleAction($moduleName, $file = null)

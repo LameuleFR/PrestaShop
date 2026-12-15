@@ -11,6 +11,7 @@ namespace Tests\Unit\Core\Module\CompatibilityCheck;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Contracts\Translation\TranslatorInterface;
+use ZipArchive;
 
 /**
  * A project directory of its own, with a modules directory and a fake bin/module-check answering what the test
@@ -129,6 +130,22 @@ PHP;
     protected function readMarker(string $path): string
     {
         return trim(explode("\n", (string) file_get_contents($path))[1] ?? '', '/ ');
+    }
+
+    /**
+     * @param array<string, string> $files Content, by path in the archive
+     */
+    protected function createZip(array $files): string
+    {
+        $path = $this->projectDir . '/archive-' . bin2hex(random_bytes(4)) . '.zip';
+        $zip = new ZipArchive();
+        $zip->open($path, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+        foreach ($files as $name => $content) {
+            $zip->addFromString($name, $content);
+        }
+        $zip->close();
+
+        return $path;
     }
 
     /**

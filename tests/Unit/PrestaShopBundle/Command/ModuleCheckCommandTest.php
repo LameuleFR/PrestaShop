@@ -10,9 +10,12 @@ namespace Tests\Unit\PrestaShopBundle\Command;
 
 use PrestaShop\PrestaShop\Core\Module\CompatibilityCheck\ModuleCheckWorkspace;
 use PrestaShop\PrestaShop\Core\Module\CompatibilityCheck\ModuleCompatibilityChecker;
+use PrestaShop\PrestaShop\Core\Module\SourceHandler\ModuleZipProvider;
+use PrestaShop\PrestaShop\Core\Module\SourceHandler\ZipSourceHandler;
 use PrestaShopBundle\Command\ModuleCheckCommand;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Tester\CommandTester;
+use Symfony\Component\HttpClient\MockHttpClient;
 use Tests\Unit\Core\Module\CompatibilityCheck\ModuleCheckTestCase;
 
 /**
@@ -29,8 +32,36 @@ class ModuleCheckCommandTest extends ModuleCheckTestCase
         $translator = $this->createTranslator();
         $this->tester = new CommandTester(new ModuleCheckCommand(
             new ModuleCompatibilityChecker(new ModuleCheckWorkspace($this->projectDir), $this->modulesDir, $this->projectDir, $translator),
+            new ModuleZipProvider(new ZipSourceHandler($this->modulesDir, $translator), new MockHttpClient(), $translator),
             $translator
         ));
+    }
+
+    public function testModuleOfAnArchiveIsCheckedAfterTheNamedOnes(): void
+    {
+        $this->answer('passed');
+
+        $exitCode = $this->tester->execute(['modules' => ['ps_foo'], '--from-zip' => $this->createZip(['ps_new/ps_new.php' => '<?php'])]);
+
+        if (str_contains($this->tester->getDisplay(), 'symbolic links')) {
+            $this->markTestSkipped('PHP cannot create a link here.');
+        }
+        $this->assertSame(Command::SUCCESS, $exitCode, $this->tester->getDisplay());
+        $this->assertSame("ps_foo: passed\nps_new: passed", str_replace("\r\n", "\n", trim($this->tester->getDisplay())));
+        $this->assertDirectoryDoesNotExist($this->modulesDir . 'ps_new', 'nothing is installed');
+    }
+
+    public function testOtherModulesOfTheArchiveAreNamedOutOfTheJsonReport(): void
+    {
+        $this->answer('passed');
+
+        $this->tester->execute(
+            ['--from-zip' => $this->createZip(['ps_new/ps_new.php' => '<?php', 'ps_other/ps_other.php' => '<?php']), '--format' => 'json'],
+            ['capture_stderr_separately' => true]
+        );
+
+        $this->assertSame('ps_new', json_decode($this->tester->getDisplay(), true)['modules'][0]['module'] ?? null, $this->tester->getDisplay());
+        $this->assertStringContainsString('Only the module ps_new of the archive is checked, as it would be the only one installed. Ignored: ps_other.', $this->tester->getErrorOutput());
     }
 
     public function testPassedModuleExitsWithSuccess(): void
@@ -90,7 +121,8 @@ class ModuleCheckCommandTest extends ModuleCheckTestCase
 
     public static function provideInvalidInputs(): iterable
     {
-        yield 'nothing to check' => [[], 'Give at least one module to check.'];
+        yield 'nothing to check' => [[], 'Give at least one module to check or the --from-zip option.'];
+        yield 'missing archive' => [['--from-zip' => '/no/such/archive.zip'], 'Cannot read the zip archive /no/such/archive.zip.'];
         yield 'unknown module' => [['modules' => ['ps_missing']], 'Module ps_missing was not found on disk.'];
         yield 'unknown format' => [['modules' => ['ps_foo'], '--format' => 'xml'], 'The --format option expects one of these values: json / text'];
     }
