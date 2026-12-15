@@ -19,6 +19,10 @@ Handles lifecycle operations for PrestaShop modules: install, uninstall, upgrade
 - Tab registration/unregistration on module install/uninstall is handled by event subscribers in `src/Adapter/Module/Tab/` (`ModuleTabManagementSubscriber`), not in command handlers.
 - `src/Adapter/Module/Module.php` is a domain wrapper around the legacy `Module` ObjectModel; it is not an ObjectModel itself.
 - The legacy `Module` class is `classes/module/Module.php`, not `classes/Module.php`; adapters reference it via the `Module as LegacyModule` alias.
+- The compatibility check (`src/Core/Module/CompatibilityCheck/`, `src/Adapter/Module/CompatibilityCheck/`) never runs in the calling process: fatal errors and loaded classes cannot be undone. `ModuleCompatibilityChecker` starts `bin/module-check` and reads the outcome file it writes, even on a fatal error; the process also writes it before each module, so a killed process still tells which module it was checking. When nothing names the module at fault, each one is checked alone, then the shop without any (at most N + 2 processes).
+- Building the admin container deletes the `index.php` files of `src/Entity` in every enabled module (`PrestaShopExtension::preprendApiConfig()`), and the check enables the checked ones: checked and enabled modules having some are loaded from a copy, through a modules directory of links where the copy replaces the module and a Composer autoloader redirected to it, so `modules/` never changes.
+- In that process, the kernel, the legacy container builder and `ContainerParametersExtension` each create their own Adapter `ModuleRepository`: the checked modules reach all of them through the static `ModuleCheckContext::current()`, which the repository adds to the enabled and installed modules. Outside a check it is null.
+- Naming: `ModuleCompatibility*` is the experimental API (checker, report), `ModuleCheck*` the `@internal` plumbing.
 
 ## Canonical examples
 

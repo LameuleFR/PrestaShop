@@ -37,6 +37,18 @@ services:
       $modulesDir: '%prestashop.module_dir%'
       $xliffFileLoader: '@translation.loader.xliff'
 
+  PrestaShop\PrestaShop\Core\Module\CompatibilityCheck\ModuleCheckWorkspace:
+    arguments:
+      $projectDir: '%kernel.project_dir%'
+
+  PrestaShop\PrestaShop\Core\Module\CompatibilityCheck\ModuleCompatibilityChecker:
+    arguments:
+      $workspace: '@PrestaShop\PrestaShop\Core\Module\CompatibilityCheck\ModuleCheckWorkspace'
+      $modulesDir: '%prestashop.module_dir%'
+      $projectDir: '%kernel.project_dir%'
+      $translator: '@translator'
+      $enabledModules: '%prestashop.active_modules%'
+
   PrestaShop\PrestaShop\Core\Module\SourceHandler\ZipSourceHandler:
     autowire: true
     arguments:

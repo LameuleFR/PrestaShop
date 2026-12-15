@@ -244,3 +244,6 @@ docker-compose.override.yml
 
 # Marker left in a theme by ./tools/assets/build.sh --watch
 .ps-dev-build
+
+# Modules written by the module compatibility check tests
+/tests/Resources/modules/modulecheck_*/

@@ -1,0 +1,29 @@
+#!/usr/bin/env php
+<?php
+/**
+ * For the full copyright and license information, please view the
+ * docs/licenses/LICENSE.txt file that was distributed with this source code.
+ */
+
+// Checks modules in a process of its own: only meant to be started by ModuleCompatibilityChecker (prestashop:module:check).
+
+use PrestaShop\PrestaShop\Adapter\Module\CompatibilityCheck\ModuleCheckProcess;
+use PrestaShop\PrestaShop\Core\Module\CompatibilityCheck\ModuleCompatibilityChecker;
+
+if (PHP_SAPI !== 'cli') {
+    exit(1);
+}
+
+// Before the autoloader, which another PHP version may not run: ModuleCompatibilityChecker::EXIT_OTHER_PHP_VERSION
+if (($argv[2] ?? '') !== PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION) {
+    exit(65);
+}
+
+require_once __DIR__ . '/../vendor/autoload.php';
+
+$process = ModuleCheckProcess::fromWorkspace(dirname(__DIR__), (string) ($argv[1] ?? ''));
+if ($process === null) {
+    exit(ModuleCompatibilityChecker::EXIT_INVALID_WORKSPACE);
+}
+
+$process->run();

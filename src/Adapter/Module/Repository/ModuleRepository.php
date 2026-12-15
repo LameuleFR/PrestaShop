@@ -13,6 +13,7 @@ use Exception;
 use PrestaShop\PrestaShop\Core\Domain\Module\Exception\ModuleNotFoundException;
 use PrestaShop\PrestaShop\Core\Domain\Module\ValueObject\ModuleId;
 use PrestaShop\PrestaShop\Core\Exception\CoreException;
+use PrestaShop\PrestaShop\Core\Module\CompatibilityCheck\ModuleCheckContext;
 use PrestaShop\PrestaShop\Core\Repository\AbstractObjectModelRepository;
 use Symfony\Component\Finder\Finder;
 
@@ -130,7 +131,7 @@ class ModuleRepository extends AbstractObjectModelRepository
             return [];
         }
 
-        return $activeModules;
+        return $this->withCheckedModules($activeModules);
     }
 
     /**
@@ -183,7 +184,25 @@ class ModuleRepository extends AbstractObjectModelRepository
             return [];
         }
 
-        return $installedModules;
+        return $this->withCheckedModules($installedModules);
+    }
+
+    /**
+     * A module compatibility check loads the modules it checks as if they were installed and enabled.
+     *
+     * @param string[] $modules
+     *
+     * @return string[]
+     */
+    private function withCheckedModules(array $modules): array
+    {
+        foreach (ModuleCheckContext::current()->moduleNames ?? [] as $moduleName) {
+            if (!in_array($moduleName, $modules, true) && is_dir($this->moduleDir . '/' . $moduleName)) {
+                $modules[] = $moduleName;
+            }
+        }
+
+        return $modules;
     }
 
     /**

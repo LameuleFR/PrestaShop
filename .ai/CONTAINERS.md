@@ -65,6 +65,10 @@ normally provides (Doctrine, `validator`, `translator`, full Context) is **absen
 - **Module service files are merged into the SF kernels and can redefine an interface id.** ps_checkout redefines
   `Psr\Log\LoggerInterface`, so a core service that autowires it logs into the module's file instead of `ps_log`.
   A core service whose logs matter takes `$logger: '@logger'` explicitly.
+- **The module compatibility check builds containers in a temporary cache.** `bin/module-check` (started by
+  `prestashop:module:check`) defines `_PS_CACHE_DIR_` under `var/module-check/<id>/` before the bootstrap, boots an
+  anonymous `AdminKernel` subclass whose `getCacheDir()` points there, then builds the FO legacy container and the
+  router: nothing of the live caches is touched. See `ModuleCheckProcess`.
 
 ## Related
 - [Component/ExtraProperty/CONTEXT.md](Component/ExtraProperty/CONTEXT.md) — the validator is wired into the FO container by `ValidatorBuilderExtension` (graceful per-constraint skip for validators whose deps are FO-absent).

@@ -50,6 +50,11 @@ services:
     tags:
       - 'console.command'
 
+  PrestaShopBundle\Command\ModuleCheckCommand:
+    autowire: true
+    tags:
+      - 'console.command'
+
   PrestaShopBundle\Command\ModuleListCommand:
     autowire: true
     tags:

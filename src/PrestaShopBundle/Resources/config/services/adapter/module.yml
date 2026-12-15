@@ -2,6 +2,12 @@ services:
   _defaults:
     public: true
 
+  # Run by bin/module-check, in the admin container it just built with the checked modules
+  PrestaShop\PrestaShop\Adapter\Module\CompatibilityCheck\ModuleCheckRunner:
+    arguments:
+      $router: '@router'
+      $twig: '@twig'
+
   PrestaShop\PrestaShop\Adapter\Module\CommandHandler\BulkToggleModuleStatusHandler:
     autoconfigure: true
     autowire: true
